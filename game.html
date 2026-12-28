@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="駕駛星井快遞飛船，換道穿過閘門、收集星星。">
+<title>星井快遞 Starshaft Express</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100svh;background:#080e21;color:#e9f5ff;font:16px system-ui,sans-serif;display:grid;place-items:center;padding:14px}main{width:min(100%,430px)}header{display:flex;justify-content:space-between;align-items:end;margin:0 0 9px}h1{font-size:clamp(1.35rem,6vw,1.9rem);margin:0}small,.hint{color:#95aed0}.stats{text-align:right;font-variant-numeric:tabular-nums}.stats strong{color:#ffdf84;font-size:1.35rem}.stage{position:relative;border:1px solid #35517b;border-radius:20px;overflow:hidden;background:#101c35}canvas{display:block;width:100%;height:min(57svh,500px);min-height:220px;touch-action:none}.overlay{position:absolute;inset:0;display:grid;place-items:center;padding:18px;background:#091328ba;text-align:center}.overlay[hidden]{display:none}.card{padding:20px;background:#101d36;border:1px solid #53749b;border-radius:16px;max-width:320px}h2{margin:0}p{line-height:1.5;margin:10px 0}button{font:inherit;font-weight:750;min-height:48px;border:1px solid #5c80aa;border-radius:12px;background:#1d3554;color:#fff;cursor:pointer;touch-action:manipulation}button:focus-visible{outline:3px solid #ffe391;outline-offset:2px}button:active,.pressed{background:#315678}#go{background:#8ff1e5;color:#081c2c;padding:0 23px;margin-top:5px}.controls{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:9px}.hint{text-align:center;margin:7px 0 0;font-size:.82rem}
+</style>
+<main>
+<header><div><small>STAR SHAFT / 01</small><h1>星井快遞</h1></div><div class="stats">分數 <strong id="score">0</strong><br><small>最高 <span id="best">0</span></small></div></header>
+<section class="stage">
+<canvas id="field" width="360" height="490" aria-label="三航道星井"></canvas>
+<div id="panel" class="overlay"><div class="card"><h2 id="heading"></h2><p id="details"></p><button id="go" type="button"></button></div></div>
+</section>
+<div class="controls"><button id="left" type="button">← 左移</button><button id="right" type="button">右移 →</button></div>
+<p class="hint">穿過閘門 +10 ・ 收集星星 +5</p>
+</main>
+<script>
+'use strict';
+const CFG={ passage:10, star:5, baseSpeed:155, maxSpeed:315, firstGate:565, gap:189,
+ title:'準備投遞？', intro:'左右換道，穿過亮框的閘門。藍色閘門會在抵達前轉動一次，注意開口。', end:'飛船撞到閘門！' };
+const $=id=>document.getElementById(id);
+const canvas=$('field'),ctx=canvas.getContext('2d'),W=360,H=490,shipY=106,laneX=[60,180,300];
+let state='ready',gates=[],lane=1,x=180,score=0,stars=0,passed=0,serial=0,elapsed=0,last=null,flash=0,best=0;
+try{best=Math.max(0,Number(localStorage.getItem('starshaft-best'))||0)}catch{}
+$('best').textContent=best;
+const dust=Array.from({length:55},(_,i)=>[(i*137+23)%W,(i*97+11)%H,1+i%3]);
+function overlay(title,details,label){$('heading').textContent=title;$('details').textContent=details;$('go').textContent=label;$('panel').hidden=false}
+function gate(y,previous){
+ const opts=[0,1,2].filter(k=>Math.abs(k-previous)<=1);
+ const open=opts[Math.floor(Math.random()*opts.length)];
+ const shift=serial++%3===2;
+ const side=[0,1,2].filter(k=>Math.abs(k-open)===1);
+ return {y,open,target:shift?side[Math.floor(Math.random()*side.length)]:open,shift,moved:false,done:false};
+}
+function start(){
+ state='running';lane=1;x=180;score=stars=passed=serial=elapsed=flash=0;
+ gates=[gate(CFG.firstGate,1)];for(let i=1;i<4;i++)gates.push(gate(CFG.firstGate+CFG.gap*i,gates[i-1].target));
+ $('score').textContent=0;$('panel').hidden=true;$('left').focus({preventScroll:true});
+}
+function move(dir){if(state==='running'){lane=Math.max(0,Math.min(2,lane+dir));const b=$(dir<0?'left':'right');b.classList.add('pressed');setTimeout(()=>b.classList.remove('pressed'),110)}}
+function end(){
+ state='over';if(score>best){best=score;$('best').textContent=best;try{localStorage.setItem('starshaft-best',String(best))}catch{}}
+ overlay(CFG.end,'分數 '+score+'｜閘門 '+passed+'｜星星 '+stars,'再玩一次');$('go').focus({preventScroll:true});
+}
+function tick(dt){
+ if(state!=='running')return;
+ elapsed+=dt;flash=Math.max(0,flash-dt);
+ x+=(laneX[lane]-x)*Math.min(1,dt*21);
+ const speed=Math.min(CFG.maxSpeed,CFG.baseSpeed+elapsed*1.9);
+ for(const g of gates){
+  g.y-=speed*dt;
+  if(g.shift&&!g.moved&&g.y<350){g.open=g.target;g.moved=true}
+  if(!g.done&&g.y<=shipY){g.done=true;if(lane!==g.open){end();return}
+   passed++;score+=CFG.passage;if(Math.abs(x-laneX[g.open])<25){stars++;score+=CFG.star;flash=.23}
+   $('score').textContent=score;
+  }
+ }
+ if(gates[0].y<-40){gates.shift();const tail=gates[gates.length-1];gates.push(gate(tail.y+CFG.gap,tail.target))}
+}
+function star(px,py){
+ ctx.beginPath();for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,r=i%2?4:10,xx=px+Math.cos(a)*r,yy=py+Math.sin(a)*r;if(i)ctx.lineTo(xx,yy);else ctx.moveTo(xx,yy)}ctx.closePath();ctx.fillStyle='#ffe382';ctx.fill()
+}
+function draw(){
+ ctx.fillStyle='#101c35';ctx.fillRect(0,0,W,H);
+ ctx.fillStyle='#1a2d4c';ctx.fillRect(lane*120,0,120,H);
+ dust.forEach(([xx,yy,r])=>{ctx.fillStyle=r===3?'#7998aa':'#39516d';ctx.fillRect(xx,(yy-elapsed*(8+r*12)%H+H)%H,r,r)});
+ ctx.strokeStyle='#365270';ctx.setLineDash([7,11]);for(const xx of [120,240]){ctx.beginPath();ctx.moveTo(xx,0);ctx.lineTo(xx,H);ctx.stroke()}ctx.setLineDash([]);
+ for(const g of gates)if(g.y>=-25&&g.y<=H+25){
+  for(let j=0;j<3;j++)if(j!==g.open){
+   ctx.fillStyle=g.shift&&!g.moved?'#294f87':'#793c50';ctx.fillRect(j*120+4,g.y-12,112,24);
+   ctx.strokeStyle=g.shift&&!g.moved?'#82b9fe':'#ef8792';ctx.strokeRect(j*120+4,g.y-12,112,24);
+  }
+  ctx.strokeStyle='#88f7dc';ctx.strokeRect(g.open*120+7,g.y-15,106,30);
+  if(!g.done)star(laneX[g.open],g.y);
+  if(g.shift&&!g.moved){ctx.fillStyle='#b9d9ff';ctx.font='14px system-ui';ctx.textAlign='center';ctx.fillText(g.target>g.open?'換道 →':'← 換道',laneX[g.open],g.y+34)}
+ }
+ ctx.save();ctx.translate(x,shipY);
+ if(flash){ctx.strokeStyle='#ffe382';ctx.beginPath();ctx.arc(0,0,29,0,2*Math.PI);ctx.stroke()}
+ ctx.beginPath();ctx.moveTo(0,22);ctx.lineTo(-19,-12);ctx.lineTo(-7,-8);ctx.lineTo(0,-16);ctx.lineTo(7,-8);ctx.lineTo(19,-12);ctx.closePath();ctx.fillStyle='#8ff1e5';ctx.fill();
+ ctx.fillStyle='#163350';ctx.beginPath();ctx.arc(0,1,5,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='#ffd785';ctx.fillRect(-3,-26,6,9);ctx.restore();
+}
+function loop(now){const dt=last===null?0:Math.min(.045,(now-last)/1000);last=now;tick(dt);draw();requestAnimationFrame(loop)}
+$('go').addEventListener('click',start);
+$('left').addEventListener('click',()=>move(-1));$('right').addEventListener('click',()=>move(1));
+document.addEventListener('keydown',e=>{
+ const dir=({ArrowLeft:-1,a:-1,A:-1,ArrowRight:1,d:1,D:1})[e.key];
+ if(state==='running'&&dir){e.preventDefault();if(!e.repeat)move(dir)}
+});
+canvas.addEventListener('pointerdown',e=>{if(state==='running'){const r=canvas.getBoundingClientRect();move(e.clientX<r.left+r.width/2?-1:1)}});
+overlay(CFG.title,CFG.intro,'開始');requestAnimationFrame(loop);
+</script>
+</html>

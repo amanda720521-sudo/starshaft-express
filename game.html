@@ -6,65 +6,146 @@
 <title>星井快遞 Starshaft Express</title>
 <style>
 *{box-sizing:border-box}body{margin:0;min-height:100svh;background:#080e21;color:#e9f5ff;font:16px system-ui,sans-serif;display:grid;place-items:center;padding:14px}main{width:min(100%,430px)}header{display:flex;justify-content:space-between;align-items:end;margin:0 0 9px}h1{font-size:clamp(1.35rem,6vw,1.9rem);margin:0}small,.hint{color:#95aed0}.stats{text-align:right;font-variant-numeric:tabular-nums}.stats strong{color:#ffdf84;font-size:1.35rem}.stage{position:relative;border:1px solid #35517b;border-radius:20px;overflow:hidden;background:#101c35}canvas{display:block;width:100%;height:min(57svh,500px);min-height:220px;touch-action:none}.overlay{position:absolute;inset:0;display:grid;place-items:center;padding:18px;background:#091328ba;text-align:center}.overlay[hidden]{display:none}.card{padding:20px;background:#101d36;border:1px solid #53749b;border-radius:16px;max-width:320px}h2{margin:0}p{line-height:1.5;margin:10px 0}button{font:inherit;font-weight:750;min-height:48px;border:1px solid #5c80aa;border-radius:12px;background:#1d3554;color:#fff;cursor:pointer;touch-action:manipulation}button:focus-visible{outline:3px solid #ffe391;outline-offset:2px}button:active,.pressed{background:#315678}#go{background:#8ff1e5;color:#081c2c;padding:0 23px;margin-top:5px}.controls{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:9px}.hint{text-align:center;margin:7px 0 0;font-size:.82rem}
+body{background:radial-gradient(ellipse at 50% 0%,#24184d 0%,#0b1027 49%,#050813 100%)}header{padding:2px 2px 4px}header small:first-child{letter-spacing:.14em}h1{color:#f2feff;text-shadow:0 0 18px #60d8ff80}.stage{border-color:#5675ad;box-shadow:0 0 35px #5065dc45,inset 0 0 15px #59e6ff35}.card{background:#0c1730ee;border-color:#71c7d8;box-shadow:0 0 26px #5ec9ff30}.options{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:8px}.options button{font-size:.82rem;min-height:38px}.options button[aria-pressed=true]{color:#9affef;border-color:#6dd8c4}.hint{font-size:.77rem}canvas{height:min(51svh,488px)}.level{color:#90f9df;letter-spacing:.05em}
 </style>
 <main>
-<header><div><small>STAR SHAFT / 01</small><h1>星井快遞</h1></div><div class="stats">分數 <strong id="score">0</strong><br><small>最高 <span id="best">0</span></small></div></header>
+<header><div><small>STAR SHAFT / 01</small><h1>星井快遞</h1></div><div class="stats"><small id="level" class="level">航段 1</small><br>分數 <strong id="score">0</strong><br><small>最高 <span id="best">0</span></small></div></header>
 <section class="stage">
 <canvas id="field" width="360" height="490" aria-label="三航道星井"></canvas>
 <div id="panel" class="overlay"><div class="card"><h2 id="heading"></h2><p id="details"></p><button id="go" type="button"></button></div></div>
 </section>
 <div class="controls"><button id="left" type="button">← 左移</button><button id="right" type="button">右移 →</button></div>
+<div class="options"><button id="tilt" type="button" aria-pressed="false">開啟傾斜操控</button><button id="music" type="button" aria-pressed="true">音樂：開</button></div>
+<p id="sensor" class="hint" role="status">方向鍵、觸控或手機傾斜</p>
 <p class="hint">穿過閘門 +10 ・ 收集星星 +5</p>
 </main>
 <script>
 'use strict';
-const CFG={ passage:10, star:5, baseSpeed:155, maxSpeed:315, firstGate:565, gap:189,
- title:'準備投遞？', intro:'左右換道，穿過亮框的閘門。藍色閘門會在抵達前轉動一次，注意開口。', end:'飛船撞到閘門！' };
+const CFG={ passage:10, star:5, baseSpeed:140, maxSpeed:350, firstGate:520, gap:212,
+ title:'準備投遞？', intro:'左右換道，穿過發光的閘門。藍色閘門會先提示再轉動；航段越深，速度越快。', end:'飛船撞到閘門！' };
 const $=id=>document.getElementById(id);
 const canvas=$('field'),ctx=canvas.getContext('2d'),W=360,H=490,shipY=106,laneX=[60,180,300];
-let state='ready',gates=[],lane=1,x=180,score=0,stars=0,passed=0,serial=0,elapsed=0,last=null,flash=0,best=0;
+let state='ready',gates=[],lane=1,x=180,score=0,stars=0,passed=0,serial=0,elapsed=0,last=null,flash=0,best=0,level=1;
 try{best=Math.max(0,Number(localStorage.getItem('starshaft-best'))||0)}catch{}
 $('best').textContent=best;
 const dust=Array.from({length:55},(_,i)=>[(i*137+23)%W,(i*97+11)%H,1+i%3]);
+const angle=()=>screen.orientation?.angle ?? window.orientation ?? 0;
+let tiltOn=false, tiltZero=null, tiltFiltered=0, manualUntil=0, sensorTimer, tiltAngle=null, tiltLane=1, tiltReady=false;
+function onTilt(e){
+ if(!tiltOn||!Number.isFinite(e.gamma)||!Number.isFinite(e.beta))return;
+ const a=angle(), rad=a*Math.PI/180, raw=e.gamma*Math.cos(rad)+e.beta*Math.sin(rad);
+ if(tiltZero===null||tiltAngle!==a){clearTimeout(sensorTimer);tiltAngle=a;tiltZero=raw;tiltLane=1;tiltFiltered=0;tiltReady=true;$('sensor').textContent='傾斜已啟用｜再按一次可重新置中'}
+ const drift=((raw-tiltZero+540)%360)-180;
+ tiltFiltered=tiltFiltered*.66+Math.max(-40,Math.min(40,drift))*.34;
+ const v=tiltFiltered;
+ tiltLane=v>=13?2:v<=-13?0:Math.abs(v)<=7?1:tiltLane;
+ if(state==='running'&&performance.now()>=manualUntil)lane=tiltLane;
+}
+function startTiltCalibration(){
+ tiltZero=null;tiltReady=false;
+ $('sensor').textContent='請用平常的姿勢握住手機，校準中…';
+ clearTimeout(sensorTimer);
+ sensorTimer=setTimeout(()=>{
+  if(!tiltReady){tiltOn=false;window.removeEventListener('deviceorientation',onTilt);$('tilt').setAttribute('aria-pressed','false');$('tilt').textContent='開啟傾斜操控';$('sensor').textContent='沒有收到感應器資料，請改用左右鍵或用手機瀏覽器開啟'}
+ },3000);
+}
+$('tilt').addEventListener('click',async()=>{
+ if(tiltOn){startTiltCalibration();return}
+ const api=window.DeviceOrientationEvent;
+ if(!api){$('sensor').textContent='此裝置不支援傾斜，請使用左右鍵';return}
+ try{
+  if(typeof api.requestPermission==='function'&&await api.requestPermission()!=='granted')throw Error();
+  tiltOn=true;window.addEventListener('deviceorientation',onTilt);$('tilt').setAttribute('aria-pressed','true');$('tilt').textContent='重新置中';startTiltCalibration();
+ }catch{$('sensor').textContent='未取得感應器權限，仍可用左右鍵；也可試手機的 Safari 或 Chrome'}
+});
+let audio=null, master=null, nextBeat=0, beat=0, musicOn=true;
+try{musicOn=localStorage.getItem('starshaft-music')!=='off'}catch{}
+function musicLabel(){$('music').textContent='音樂：'+(musicOn?'開':'關');$('music').setAttribute('aria-pressed',String(musicOn))}
+musicLabel();
+function musicStart(){
+ if(!musicOn)return;
+ try{
+  if(!audio){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;audio=new AC();master=audio.createGain();master.gain.value=.32;master.connect(audio.destination)}
+  master.gain.setTargetAtTime(.32,audio.currentTime,.02);
+  if(audio.state!=='running')audio.resume().catch(()=>{});
+  nextBeat=audio.currentTime+.03;beat=0;
+ }catch{}
+}
+function tone(note,time,len,amp,type){
+ const osc=audio.createOscillator(),g=audio.createGain();
+ osc.type=type;osc.frequency.value=440*2**((note-69)/12);
+ g.gain.setValueAtTime(.0001,time);g.gain.exponentialRampToValueAtTime(amp,time+.018);
+ g.gain.exponentialRampToValueAtTime(.0001,time+len);
+ osc.connect(g).connect(master);osc.start(time);osc.stop(time+len+.015);
+}
+function musicTick(){
+ if(!musicOn||!audio||audio.state!=='running'||state!=='running')return;
+ const now=audio.currentTime;if(nextBeat<now-.12)nextBeat=now+.02;
+ const step=60/(98+level*6)/2;
+ const chords=[[45,57,60,64,69],[41,53,57,60,67],[48,55,60,64,71],[43,55,59,62,67]];
+ const seq=[1,3,2,4,3,2,4,2,1,2,4,3,2,3,4,3];
+ while(nextBeat<now+.10){
+  const ch=chords[Math.floor(beat/8)%chords.length];
+  if(beat%4===0)tone(ch[0],nextBeat,step*3.1,.18,'sine');
+  if(beat%8!==7)tone(ch[seq[beat%seq.length]],nextBeat,step*1.25,.067,'triangle');
+  if(beat%8===0)tone(ch[3]+12,nextBeat,step*2.5,.025,'sine');
+  beat++;nextBeat+=step;
+ }
+}
+$('music').addEventListener('click',()=>{
+ musicOn=!musicOn;musicLabel();try{localStorage.setItem('starshaft-music',musicOn?'on':'off')}catch{}
+ if(musicOn&&state==='running')musicStart();else if(master)master.gain.setTargetAtTime(.0001,audio.currentTime,.025);
+});
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden&&audio&&audio.state==='running')audio.suspend().catch(()=>{});
+ else if(state==='running')musicStart();
+});
 function overlay(title,details,label){$('heading').textContent=title;$('details').textContent=details;$('go').textContent=label;$('panel').hidden=false}
 function gate(y,previous){
  const opts=[0,1,2].filter(k=>Math.abs(k-previous)<=1);
  const open=opts[Math.floor(Math.random()*opts.length)];
- const shift=serial++%3===2;
+ const slot=serial++;
+ const shift=slot>=2&&slot%(level<3?3:2)===(level<3?2:0);
  const side=[0,1,2].filter(k=>Math.abs(k-open)===1);
  return {y,open,target:shift?side[Math.floor(Math.random()*side.length)]:open,shift,moved:false,done:false};
 }
 function start(){
- state='running';lane=1;x=180;score=stars=passed=serial=elapsed=flash=0;
+ state='running';lane=1;x=180;score=stars=passed=serial=elapsed=flash=0;level=1;manualUntil=0;$('level').textContent='航段 1';musicStart();
  gates=[gate(CFG.firstGate,1)];for(let i=1;i<4;i++)gates.push(gate(CFG.firstGate+CFG.gap*i,gates[i-1].target));
  $('score').textContent=0;$('panel').hidden=true;$('left').focus({preventScroll:true});
 }
-function move(dir){if(state==='running'){lane=Math.max(0,Math.min(2,lane+dir));const b=$(dir<0?'left':'right');b.classList.add('pressed');setTimeout(()=>b.classList.remove('pressed'),110)}}
+function move(dir){if(state==='running'){manualUntil=performance.now()+700;lane=Math.max(0,Math.min(2,lane+dir));const b=$(dir<0?'left':'right');b.classList.add('pressed');setTimeout(()=>b.classList.remove('pressed'),110)}}
 function end(){
- state='over';if(score>best){best=score;$('best').textContent=best;try{localStorage.setItem('starshaft-best',String(best))}catch{}}
- overlay(CFG.end,'分數 '+score+'｜閘門 '+passed+'｜星星 '+stars,'再玩一次');$('go').focus({preventScroll:true});
+ state='over';if(master)master.gain.setTargetAtTime(.0001,audio.currentTime,.10);if(score>best){best=score;$('best').textContent=best;try{localStorage.setItem('starshaft-best',String(best))}catch{}}
+ overlay(CFG.end,'分數 '+score+'｜閘門 '+passed+'｜星星 '+stars+'｜航段 '+level,'再玩一次');$('go').focus({preventScroll:true});
 }
 function tick(dt){
  if(state!=='running')return;
  elapsed+=dt;flash=Math.max(0,flash-dt);
  x+=(laneX[lane]-x)*Math.min(1,dt*21);
- const speed=Math.min(CFG.maxSpeed,CFG.baseSpeed+elapsed*1.9);
+ const newLevel=Math.min(6,1+Math.floor(passed/6));if(level!==newLevel){level=newLevel;$('level').textContent='航段 '+level}
+ const speed=Math.min(CFG.maxSpeed,CFG.baseSpeed+elapsed*1.65+(level-1)*16);
  for(const g of gates){
   g.y-=speed*dt;
-  if(g.shift&&!g.moved&&g.y<350){g.open=g.target;g.moved=true}
+  if(g.shift&&!g.moved&&g.y<Math.max(275,370-(level-1)*17)){g.open=g.target;g.moved=true}
   if(!g.done&&g.y<=shipY){g.done=true;if(lane!==g.open){end();return}
    passed++;score+=CFG.passage;if(Math.abs(x-laneX[g.open])<25){stars++;score+=CFG.star;flash=.23}
    $('score').textContent=score;
   }
  }
- if(gates[0].y<-40){gates.shift();const tail=gates[gates.length-1];gates.push(gate(tail.y+CFG.gap,tail.target))}
+ if(gates[0].y<-40){gates.shift();const tail=gates[gates.length-1];gates.push(gate(tail.y+Math.max(157,CFG.gap-(level-1)*11),tail.target))}
 }
 function star(px,py){
  ctx.beginPath();for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,r=i%2?4:10,xx=px+Math.cos(a)*r,yy=py+Math.sin(a)*r;if(i)ctx.lineTo(xx,yy);else ctx.moveTo(xx,yy)}ctx.closePath();ctx.fillStyle='#ffe382';ctx.fill()
 }
 function draw(){
- ctx.fillStyle='#101c35';ctx.fillRect(0,0,W,H);
- ctx.fillStyle='#1a2d4c';ctx.fillRect(lane*120,0,120,H);
+const well=ctx.createLinearGradient(0,0,0,H);well.addColorStop(0,'#22143a');well.addColorStop(.48,'#10233f');well.addColorStop(1,'#080e26');
+ ctx.fillStyle=well;ctx.fillRect(0,0,W,H);
+ const light=ctx.createRadialGradient(laneX[lane],shipY,0,laneX[lane],shipY,180);
+ light.addColorStop(0,'#5df7ff38');light.addColorStop(1,'#5df7ff00');ctx.fillStyle=light;ctx.fillRect(0,0,W,H);
+ ctx.fillStyle='#5791cf1d';ctx.fillRect(lane*120,0,120,H);
+ for(let i=0;i<11;i++){const yy=(i*49-(elapsed*(25+level*8))%49+49)%H;ctx.strokeStyle='#53729f35';ctx.beginPath();ctx.moveTo(10,yy);ctx.lineTo(350,yy);ctx.stroke()}
+ ctx.fillStyle='#8056f265';ctx.fillRect(0,0,4,H);ctx.fillStyle='#48caee65';ctx.fillRect(356,0,4,H);
  dust.forEach(([xx,yy,r])=>{ctx.fillStyle=r===3?'#7998aa':'#39516d';ctx.fillRect(xx,(yy-elapsed*(8+r*12)%H+H)%H,r,r)});
  ctx.strokeStyle='#365270';ctx.setLineDash([7,11]);for(const xx of [120,240]){ctx.beginPath();ctx.moveTo(xx,0);ctx.lineTo(xx,H);ctx.stroke()}ctx.setLineDash([]);
  for(const g of gates)if(g.y>=-25&&g.y<=H+25){
@@ -72,7 +153,7 @@ function draw(){
    ctx.fillStyle=g.shift&&!g.moved?'#294f87':'#793c50';ctx.fillRect(j*120+4,g.y-12,112,24);
    ctx.strokeStyle=g.shift&&!g.moved?'#82b9fe':'#ef8792';ctx.strokeRect(j*120+4,g.y-12,112,24);
   }
-  ctx.strokeStyle='#88f7dc';ctx.strokeRect(g.open*120+7,g.y-15,106,30);
+  ctx.save();ctx.shadowColor='#62ffdd';ctx.shadowBlur=12;ctx.strokeStyle='#a3ffe8';ctx.lineWidth=2;ctx.strokeRect(g.open*120+7,g.y-15,106,30);ctx.restore();
   if(!g.done)star(laneX[g.open],g.y);
   if(g.shift&&!g.moved){ctx.fillStyle='#b9d9ff';ctx.font='14px system-ui';ctx.textAlign='center';ctx.fillText(g.target>g.open?'換道 →':'← 換道',laneX[g.open],g.y+34)}
  }
@@ -80,9 +161,9 @@ function draw(){
  if(flash){ctx.strokeStyle='#ffe382';ctx.beginPath();ctx.arc(0,0,29,0,2*Math.PI);ctx.stroke()}
  ctx.beginPath();ctx.moveTo(0,22);ctx.lineTo(-19,-12);ctx.lineTo(-7,-8);ctx.lineTo(0,-16);ctx.lineTo(7,-8);ctx.lineTo(19,-12);ctx.closePath();ctx.fillStyle='#8ff1e5';ctx.fill();
  ctx.fillStyle='#163350';ctx.beginPath();ctx.arc(0,1,5,0,Math.PI*2);ctx.fill();
- ctx.fillStyle='#ffd785';ctx.fillRect(-3,-26,6,9);ctx.restore();
+ ctx.fillStyle='#ffd785';ctx.shadowColor='#ff96e5';ctx.shadowBlur=12;ctx.beginPath();ctx.moveTo(0,-36-(elapsed*80%8));ctx.lineTo(-5,-13);ctx.lineTo(5,-13);ctx.closePath();ctx.fill();ctx.restore();
 }
-function loop(now){const dt=last===null?0:Math.min(.045,(now-last)/1000);last=now;tick(dt);draw();requestAnimationFrame(loop)}
+function loop(now){const dt=last===null?0:Math.min(.045,(now-last)/1000);last=now;tick(dt);musicTick();draw();requestAnimationFrame(loop)}
 $('go').addEventListener('click',start);
 $('left').addEventListener('click',()=>move(-1));$('right').addEventListener('click',()=>move(1));
 document.addEventListener('keydown',e=>{
